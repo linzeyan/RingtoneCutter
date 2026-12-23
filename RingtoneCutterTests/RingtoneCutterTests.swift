@@ -171,6 +171,61 @@ struct WaveformTests {
 }
 
 @MainActor
+struct EditorModelTests {
+    // Copying from a USB drive can take minutes and the editor stays usable meanwhile:
+    // whatever finishes first, the file picked last is the one being edited. Both are
+    // named alike, as recordings from two folders often are.
+    @Test func fileOpenedLastWinsOverOneStillCopying() async throws {
+        let first = try temporaryDirectory().appendingPathComponent("memo.caf")
+        let second = try temporaryDirectory().appendingPathComponent("memo.caf")
+        try writeTone(to: first, seconds: 600)
+        try writeTone(to: second, seconds: 12)
+
+        let model = EditorModel()
+        let slow = Task { await model.load(first) }
+        while !model.isLoading { await Task.yield() }
+        await model.load(second)
+        await slow.value
+
+        #expect(model.errorMessage == nil)
+        #expect(!model.isLoading)
+        #expect(abs(model.selection.duration - 12) < 0.1)
+        let source = try #require(model.sourceURL)
+        let duration = try await AVURLAsset(url: source).load(.duration).seconds
+        #expect(abs(duration - 12) < 0.1, "the editor plays and cuts another file than it shows")
+    }
+
+    // Each source can be a multi-GB video, so opening the next one removes the last.
+    @Test func openingAnotherFileRemovesThePreviousCopy() async throws {
+        let file = try temporaryDirectory().appendingPathComponent("tone.caf")
+        try writeTone(to: file, seconds: 5)
+        let model = EditorModel()
+        await model.load(file)
+        let previous = try #require(model.sourceURL)
+        await model.load(file)
+        #expect(!FileManager.default.fileExists(atPath: previous.deletingLastPathComponent().path))
+        #expect(FileManager.default.fileExists(atPath: file.path), "the picked file is the user's own")
+        #expect(model.sourceURL.map { FileManager.default.fileExists(atPath: $0.path) } == true)
+    }
+
+    // A file that cannot be opened leaves the one being edited alone.
+    @Test func unreadableFileKeepsTheCurrentOne() async throws {
+        let dir = try temporaryDirectory()
+        let file = dir.appendingPathComponent("tone.caf")
+        try writeTone(to: file, seconds: 5)
+        let broken = dir.appendingPathComponent("broken.mp3")
+        try Data("not audio".utf8).write(to: broken)
+        let model = EditorModel()
+        await model.load(file)
+        let current = model.sourceURL
+        await model.load(broken)
+        #expect(model.errorMessage != nil)
+        #expect(model.sourceURL == current)
+        #expect(current.map { FileManager.default.fileExists(atPath: $0.path) } == true)
+    }
+}
+
+@MainActor
 private final class Partials {
     var all: [[Float]] = []
 }

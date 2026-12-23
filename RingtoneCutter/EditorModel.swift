@@ -30,6 +30,8 @@ final class EditorModel {
     var errorMessage: String?
 
     private var pickedURL: URL?
+    /// Counts loads: copying can take minutes, and a file picked meanwhile wins.
+    private var loads = 0
     private var track: AVAssetTrack?
     private var player: AVPlayer?
     private var timeObserver: Any?
@@ -40,12 +42,14 @@ final class EditorModel {
 
     func load(_ picked: URL) async {
         stopPreview()
+        loads += 1
+        let thisLoad = loads
         isLoading = true
-        defer { isLoading = false }
+        defer { if loads == thisLoad { isLoading = false } }
         let name = picked.lastPathComponent
         var local: URL?
         do {
-            let copy = try copyToTemporary(picked)
+            let copy = try await Self.copyToTemporary(picked)
             local = copy
             let asset = AVURLAsset(url: copy)
             let (duration, playable) = try await asset.load(.duration, .isPlayable)
@@ -53,12 +57,15 @@ final class EditorModel {
             guard playable, let track, duration.seconds > 0 else {
                 throw AudioTrimmer.TrimError.unsupportedSource
             }
+            guard loads == thisLoad else {
+                Self.discard(copy)
+                return
+            }
 
             // One source copy at a time: a video can be several GB, and tmp is
             // only purged when the system runs short.
-            if let previous = sourceURL, previous != copy {
-                try? FileManager.default.removeItem(at: previous)
-            }
+            if let previous = sourceURL { Self.discard(previous) }
+            stopPreview()
             pickedURL = picked.standardizedFileURL
             sourceURL = copy
             sourceName = name
@@ -68,7 +75,8 @@ final class EditorModel {
             exportedURL = nil
             loadWaveform(copy)
         } catch {
-            if let local, local != sourceURL { try? FileManager.default.removeItem(at: local) }
+            if let local { Self.discard(local) }
+            guard loads == thisLoad else { return }
             errorMessage = String(localized: "無法讀取「\(name)」。WMA、WebM、MKV 等格式請先轉成 MP3 或 M4A。")
                 + "\n\n" + SupportedFormats.summary
         }
@@ -134,15 +142,26 @@ final class EditorModel {
 
     /// The security scope of a picked file ends when `load` returns, but preview
     /// and export need it later, so the editor works from a private copy.
-    private func copyToTemporary(_ picked: URL) throws -> URL {
-        let accessing = picked.startAccessingSecurityScopedResource()
-        defer { if accessing { picked.stopAccessingSecurityScopedResource() } }
-        let local = FileManager.default.temporaryDirectory.appendingPathComponent(picked.lastPathComponent)
-        if local.standardizedFileURL != picked.standardizedFileURL {
-            try? FileManager.default.removeItem(at: local)
-            try FileManager.default.copyItem(at: picked, to: local)
-        }
-        return local
+    nonisolated private static func copyToTemporary(_ picked: URL) async throws -> URL {
+        // From a USB drive or a network share every byte is copied: never on the main thread.
+        try await Task.detached {
+            let accessing = picked.startAccessingSecurityScopedResource()
+            defer { if accessing { picked.stopAccessingSecurityScopedResource() } }
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let local = folder.appendingPathComponent(picked.lastPathComponent)
+            do {
+                try FileManager.default.copyItem(at: picked, to: local)
+            } catch {
+                try? FileManager.default.removeItem(at: folder)
+                throw error
+            }
+            return local
+        }.value
+    }
+
+    nonisolated private static func discard(_ copy: URL) {
+        try? FileManager.default.removeItem(at: copy.deletingLastPathComponent())
     }
 
     private func loadWaveform(_ url: URL) {
