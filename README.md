@@ -56,3 +56,9 @@ make release       # Release archive 與 App Store IPA，輸出到 build/export/
 | `design/AppIcon.svg` | App 圖示原檔 |
 | `scripts/` | 截圖用模擬器設定、附件重新命名 |
 | `samples/demo.m4a` | 合成的 60 秒音檔，用來試「貼上連結」 |
+
+## 贊助
+
+贊助完全自願，不會解鎖任何功能。除了 Ko-fi，也可以用 [USDT 或 BTC](https://linzeyan.github.io/zh-tw/support/)。
+
+<a href="https://ko-fi.com/C7A32D2NFU"><img height="36" src="https://storage.ko-fi.com/cdn/kofi6.png?v=6" alt="Buy Me a Coffee at ko-fi.com"></a>
